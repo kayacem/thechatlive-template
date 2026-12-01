@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video Chat App - Documentation</title>
+<style>
+  :root { --bg:#0B0F1A; --card:#14182A; --text:#F4F6FB; --muted:#9AA3B8; --accent:#7C3AED; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  main { max-width:880px; margin:0 auto; padding:32px 16px 80px; }
+  h1 { font-size:34px; margin:0 0 4px; } h2 { margin-top:48px; border-bottom:1px solid #2a3148; padding-bottom:6px; }
+  p.lead { color:var(--muted); margin-top:0; }
+  nav { background:var(--card); border-radius:12px; padding:12px 20px; margin:24px 0; }
+  nav a { color:#c4b5fd; display:inline-block; margin:4px 14px 4px 0; text-decoration:none; }
+  code, pre { background:#0d1120; border:1px solid #2a3148; border-radius:8px; font:14px/1.5 ui-monospace,Menlo,monospace; }
+  code { padding:1px 6px; } pre { padding:14px; overflow-x:auto; }
+  table { border-collapse:collapse; width:100%; } td, th { border:1px solid #2a3148; padding:8px; text-align:left; vertical-align:top; }
+  .note { background:#1c1830; border-left:4px solid var(--accent); padding:10px 14px; border-radius:6px; }
+</style>
+</head>
+<body>
+<main>
+<h1>Video Chat App</h1>
+<p class="lead">Random 1:1 video chat and social app: Android (Kotlin, Jetpack Compose, WebRTC) + Python backend + web admin panel.</p>
+
+<nav>
+  <a href="#features">Features</a><a href="#requirements">Requirements</a><a href="#server">1. Server</a>
+  <a href="#turn">2. TURN</a><a href="#android">3. Android</a><a href="#rebrand">4. Rebrand</a>
+  <a href="#admob">5. AdMob</a><a href="#translate">6. Translation</a><a href="#release">7. Release</a>
+  <a href="#admin">Admin panel</a><a href="#credits">Credits</a>
+</nav>
+
+<h2 id="features">Features</h2>
+<ul>
+  <li>Random 1:1 video matching with gender and country filters (WebRTC, TURN relay support)</li>
+  <li>Direct calls, chat with message translation, likes, visitors, online list, stories</li>
+  <li>Coins wallet, virtual gifts during calls, VIP / Club membership screens</li>
+  <li>Report and block, safety screens, community rules, account deletion</li>
+  <li>10 languages built in (TR, EN, DE, AR with RTL, ES, RU, FR, PT, IT, PL)</li>
+  <li>AdMob banner and interstitial ads with Google UMP consent (GDPR), on/off from one file</li>
+  <li>Web admin panel for reports and users</li>
+  <li>Whole app rebranded from one file: <code>android/template.properties</code></li>
+</ul>
+
+<h2 id="requirements">Requirements</h2>
+<ul>
+  <li>Android Studio (latest stable), JDK 17+, Android SDK 36</li>
+  <li>A Linux server (Ubuntu 22.04/24.04 recommended) with Python 3.10+, nginx and a domain name</li>
+  <li>Optional: coturn for TURN relay (strongly recommended for mobile networks)</li>
+  <li>Optional: AdMob account, Google Cloud Translation API key or a LibreTranslate server</li>
+</ul>
+<p>The backend uses only the Python standard library and SQLite, so there is nothing to <code>pip install</code>.</p>
+
+<h2 id="server">1. Server setup</h2>
+<pre>sudo apt update &amp;&amp; sudo apt install -y python3 nginx certbot python3-certbot-nginx
+sudo mkdir -p /opt/chatapp /var/lib/chatapp
+sudo cp -r api/* /opt/chatapp/
+sudo chown -R www-data:www-data /var/lib/chatapp
+
+# Settings
+sudo cp api/.env.example /etc/chatapp.env
+sudo nano /etc/chatapp.env          # set APP_NAME, APP_DOMAIN, APP_BUNDLE_ID ...
+
+# Service
+sudo cp api/chatapp-api.service /etc/systemd/system/
+sudo systemctl daemon-reload &amp;&amp; sudo systemctl enable --now chatapp-api
+
+# nginx + HTTPS
+sudo cp api/chatapp-limit.conf /etc/nginx/conf.d/
+sudo cp api/chatapp.nginx.conf /etc/nginx/sites-available/chatapp
+sudo sed -i 's/example.com/YOUR-DOMAIN.com/g' /etc/nginx/sites-available/chatapp
+sudo ln -s /etc/nginx/sites-available/chatapp /etc/nginx/sites-enabled/
+sudo certbot --nginx -d YOUR-DOMAIN.com
+sudo nginx -t &amp;&amp; sudo systemctl reload nginx</pre>
+<p>Check it: <code>curl https://YOUR-DOMAIN.com/v1/health</code> should return <code>"ok": true</code>.</p>
+
+<table>
+  <tr><th>Variable</th><th>Meaning</th></tr>
+  <tr><td><code>APP_NAME</code></td><td>Name shown on the server landing page</td></tr>
+  <tr><td><code>APP_DOMAIN</code></td><td>Your domain without <code>https://</code>; used for CORS and TURN</td></tr>
+  <tr><td><code>APP_BUNDLE_ID</code></td><td>Same as <code>app.applicationId</code> in the Android config</td></tr>
+  <tr><td><code>APP_DB</code>, <code>APP_HOST</code>, <code>APP_PORT</code></td><td>SQLite file path and the local address nginx proxies to</td></tr>
+  <tr><td><code>TURN_USERNAME</code>, <code>TURN_KEY_PATH</code></td><td>TURN credentials handed to the apps (see step 2)</td></tr>
+  <tr><td><code>TRANSLATE_*</code></td><td>Chat translation provider (see step 6)</td></tr>
+</table>
+
+<h2 id="turn">2. TURN relay (coturn)</h2>
+<p>Without TURN, calls between some mobile networks will not connect.</p>
+<pre>sudo apt install -y coturn
+openssl rand -hex 24 | sudo tee /var/lib/chatapp/turn.key
+sudo chown www-data /var/lib/chatapp/turn.key &amp;&amp; sudo chmod 600 /var/lib/chatapp/turn.key
+
+# /etc/turnserver.conf
+listening-port=3478
+fingerprint
+lt-cred-mech
+user=chatapp:PASTE-THE-KEY-HERE
+realm=YOUR-DOMAIN.com
+
+sudo systemctl enable --now coturn</pre>
+<p>Open UDP/TCP 3478 and UDP 49152-65535 in your firewall. The user name must match <code>TURN_USERNAME</code>.</p>
+
+<h2 id="android">3. Android app</h2>
+<ol>
+  <li>Open the <code>android</code> folder in Android Studio and let Gradle sync.</li>
+  <li>Edit <code>android/template.properties</code>: set <code>server.baseUrl</code> to <code>https://YOUR-DOMAIN.com</code> and <code>server.wsUrl</code> to <code>wss://YOUR-DOMAIN.com/v1/ws</code>.</li>
+  <li>Run the app on a device (the camera is needed for video calls).</li>
+</ol>
+
+<h2 id="rebrand">4. Rebrand (name, package, colors, logo)</h2>
+<p>Everything is in <code>android/template.properties</code>. You do not need to edit Kotlin code.</p>
+<table>
+  <tr><th>Key</th><th>What it changes</th></tr>
+  <tr><td><code>app.name</code></td><td>Launcher name and the brand inside texts ("{app} VIP", "{app} Club")</td></tr>
+  <tr><td><code>app.displayName</code></td><td>Header on the welcome and login screens</td></tr>
+  <tr><td><code>app.applicationId</code></td><td>Google Play package name (must be unique)</td></tr>
+  <tr><td><code>app.versionCode</code>, <code>app.versionName</code></td><td>Version shown on Google Play</td></tr>
+  <tr><td><code>color.*</code></td><td>Background, cards, primary, accent and gradient colors</td></tr>
+</table>
+<p><b>Logo:</b> replace <code>app/src/main/res/drawable-nodpi/ic_logo.png</code> (in-app logo and adaptive icon foreground; keep the same size and transparent padding) and the <code>ic_launcher*.png</code> files in each <code>mipmap-*</code> folder. Android Studio's <i>File &gt; New &gt; Image Asset</i> generates them for you.</p>
+<p><b>Demo profiles:</b> the pictures in <code>drawable-nodpi/portrait_*.jpg</code> are only used for demo content; replace them freely.</p>
+
+<h2 id="admob">5. AdMob</h2>
+<pre>ads.enabled=true
+admob.appId=ca-app-pub-XXXXXXXXXXXXXXXX~YYYYYYYYYY
+admob.bannerId=ca-app-pub-XXXXXXXXXXXXXXXX/ZZZZZZZZZZ
+admob.interstitialId=ca-app-pub-XXXXXXXXXXXXXXXX/WWWWWWWWWW
+ads.interstitialEveryNCalls=3
+ads.hideForVip=true</pre>
+<ul>
+  <li>The project ships with Google's official <b>test IDs</b>. Replace them with your own before publishing.</li>
+  <li>Set <code>ads.enabled=false</code> to ship without ads.</li>
+  <li>A banner is shown above the bottom bar (not on the camera/match tab). An interstitial is shown after every N finished calls.</li>
+  <li>The consent form (GDPR / US states) appears automatically where required. Create the message in AdMob under <i>Privacy &amp; messaging</i>.</li>
+  <li>Add an <code>app-ads.txt</code> file to your website as AdMob asks.</li>
+</ul>
+
+<h2 id="translate">6. Chat translation</h2>
+<pre>TRANSLATE_PROVIDER=off            # off | google | libretranslate
+TRANSLATE_API_KEY=                # Google Cloud Translation key or LibreTranslate key
+TRANSLATE_URL=https://libretranslate.com</pre>
+<p>With <code>off</code>, messages are shown as written.</p>
+
+<h2 id="release">7. Build a release for Google Play</h2>
+<ol>
+  <li>Create an upload key: <i>Build &gt; Generate Signed Bundle / APK</i> in Android Studio.</li>
+  <li>Create <code>android/keystore.properties</code>:
+<pre>storeFile=/path/to/upload.jks
+storePassword=...
+keyAlias=upload
+keyPassword=...</pre></li>
+  <li>Run <code>./gradlew bundleRelease</code> in the <code>android</code> folder. The AAB is in <code>app/build/outputs/bundle/release/</code>.</li>
+</ol>
+<div class="note">Video chat apps on Google Play must have reporting, blocking and an 18+ age gate (all included), a privacy policy URL and an account deletion link. Fill in the Data safety form for camera, microphone and approximate location.</div>
+
+<h2 id="admin">Admin panel</h2>
+<p>Open <code>https://YOUR-DOMAIN.com/adminpanel</code>. The admin key is created on first start in <code>admin.key</code> next to the database:</p>
+<pre>sudo cat /var/lib/chatapp/admin.key</pre>
+
+<h2 id="credits">Credits and licenses</h2>
+<p>See <code>android/licenses/ASSETS.md</code>. Inter font (SIL OFL 1.1), Material Icons (Apache 2.0), demo avatars "Notionists" by Zoish via DiceBear (CC0 1.0), WebRTC (BSD), OkHttp and AndroidX (Apache 2.0).</p>
+</main>
+</body>
+</html>
